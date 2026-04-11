@@ -2,7 +2,8 @@
 
 import { createClient } from "@/lib/supabase/server";
 import type { ActionResponse } from "@/types";
-import type { Beat, BeatPurchase, LicenseType } from "@/types";
+import type { Beat, BeatPurchase, BeatFavorite, LicenseType } from "@/types";
+import { createClient as createServiceRoleClient } from "@supabase/supabase-js";
 import { createCheckoutSession } from "@/lib/stripe";
 
 export async function getPublishedBeats(): Promise<ActionResponse<Beat[]>> {
@@ -290,12 +291,12 @@ export async function createBeat(input: {
   return { success: true, data };
 }
 
-const AUDIO_EXTENSIONS = [".wav", ".aiff", ".flac"];
+const AUDIO_EXTENSIONS = [".wav", ".mp3", ".m4a", ".aiff", ".flac"];
 const IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp"];
 const MAX_AUDIO_SIZE = 200 * 1024 * 1024; // 200MB
 const MAX_IMAGE_SIZE = 10 * 1024 * 1024; // 10MB
 
-const VALID_AUDIO_MIMES = ["audio/wav", "audio/x-wav", "audio/aiff", "audio/x-aiff", "audio/flac"];
+const VALID_AUDIO_MIMES = ["audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp4", "audio/x-m4a", "audio/aiff", "audio/x-aiff", "audio/flac"];
 const VALID_IMAGE_MIMES = ["image/jpeg", "image/png", "image/webp"];
 
 function getExtension(filename: string): string {
@@ -403,33 +404,40 @@ export async function createBeatWithFiles(
 
   const basePath = `${user.id}/${beat.id}`;
 
+  // Use service role client for storage uploads (bypasses RLS)
+  // Safe because we already verified admin/beatmaker role above
+  const storageClient = createServiceRoleClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.SUPABASE_SERVICE_ROLE_KEY!,
+  );
+
   try {
     // Step 2: Upload cover image to beat-previews
     const coverPath = `${basePath}/cover${coverExt}`;
-    const { error: coverErr } = await supabase.storage
+    const { error: coverErr } = await storageClient.storage
       .from("beat-previews")
       .upload(coverPath, coverFile, { upsert: true });
     if (coverErr) throw new Error(`Cover upload: ${coverErr.message}`);
 
     // Step 3: Upload full audio to beat-files (private)
     const audioPath = `${basePath}/audio${audioExt}`;
-    const { error: audioErr } = await supabase.storage
+    const { error: audioErr } = await storageClient.storage
       .from("beat-files")
       .upload(audioPath, audioFile, { upsert: true });
     if (audioErr) throw new Error(`Audio upload: ${audioErr.message}`);
 
     // Step 4: Upload same audio to beat-previews (public preview)
     const previewPath = `${basePath}/preview${audioExt}`;
-    const { error: previewErr } = await supabase.storage
+    const { error: previewErr } = await storageClient.storage
       .from("beat-previews")
       .upload(previewPath, audioFile, { upsert: true });
     if (previewErr) throw new Error(`Preview upload: ${previewErr.message}`);
 
     // Step 5: Get public URLs
-    const { data: coverUrl } = supabase.storage
+    const { data: coverUrl } = storageClient.storage
       .from("beat-previews")
       .getPublicUrl(coverPath);
-    const { data: previewUrl } = supabase.storage
+    const { data: previewUrl } = storageClient.storage
       .from("beat-previews")
       .getPublicUrl(previewPath);
 
@@ -454,11 +462,11 @@ export async function createBeatWithFiles(
     // Cleanup on failure: delete beat record and any uploaded files
     try {
       await supabase.from("beats").delete().eq("id", beat.id);
-      await supabase.storage.from("beat-previews").remove([
+      await storageClient.storage.from("beat-previews").remove([
         `${basePath}/cover${coverExt}`,
         `${basePath}/preview${audioExt}`,
       ]);
-      await supabase.storage.from("beat-files").remove([`${basePath}/audio${audioExt}`]);
+      await storageClient.storage.from("beat-files").remove([`${basePath}/audio${audioExt}`]);
     } catch (cleanupErr) {
       console.error("[createBeatWithFiles] Cleanup failed for beat", beat.id, cleanupErr);
     }
@@ -619,4 +627,101 @@ export async function getBeatmakerSales(): Promise<ActionResponse<BeatmakerSales
   }));
 
   return { success: true, data: { totalSold, totalRevenue, salesByBeat, recentSales } };
+}
+
+// ============================================================================
+// FAVORITES
+// ============================================================================
+
+export async function addToFavorites(
+  beatId: string,
+): Promise<ActionResponse<BeatFavorite>> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { success: false, error: "Connexion requise" };
+
+  const { data, error } = await supabase
+    .from("beat_favorites")
+    .insert({ user_id: user.id, beat_id: beatId })
+    .select()
+    .single<BeatFavorite>();
+
+  if (error) {
+    // Unique constraint violation — already favorited, return existing row
+    if (error.code === "23505") {
+      const { data: existing } = await supabase
+        .from("beat_favorites")
+        .select()
+        .eq("user_id", user.id)
+        .eq("beat_id", beatId)
+        .single<BeatFavorite>();
+      if (existing) return { success: true, data: existing };
+    }
+    return { success: false, error: error.message };
+  }
+
+  // like_count is maintained automatically by a database trigger
+  // on beat_favorites insert/delete (see migration 20260401_beat_favorites.sql)
+
+  return { success: true, data };
+}
+
+export async function removeFromFavorites(
+  beatId: string,
+): Promise<ActionResponse> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { success: false, error: "Connexion requise" };
+
+  const { error } = await supabase
+    .from("beat_favorites")
+    .delete()
+    .eq("user_id", user.id)
+    .eq("beat_id", beatId);
+
+  if (error) return { success: false, error: error.message };
+
+  return { success: true, data: undefined };
+}
+
+export async function getFavorites(): Promise<ActionResponse<Beat[]>> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { success: false, error: "Connexion requise" };
+
+  // Get all favorite beat IDs for this user
+  const { data: favorites, error: favError } = await supabase
+    .from("beat_favorites")
+    .select("beat_id")
+    .eq("user_id", user.id)
+    .order("created_at", { ascending: false })
+    .returns<{ beat_id: string }[]>();
+
+  if (favError) return { success: false, error: favError.message };
+  if (!favorites || favorites.length === 0) return { success: true, data: [] };
+
+  const beatIds = favorites.map((f) => f.beat_id);
+
+  // Fetch full beat data for those IDs
+  const { data: beats, error: beatsError } = await supabase
+    .from("beats")
+    .select("*")
+    .in("id", beatIds)
+    .returns<Beat[]>();
+
+  if (beatsError) return { success: false, error: beatsError.message };
+
+  // Preserve the favorites order (most recent first)
+  const beatsMap = new Map((beats ?? []).map((b) => [b.id, b]));
+  const ordered = beatIds
+    .map((id) => beatsMap.get(id))
+    .filter((b): b is Beat => b !== undefined);
+
+  return { success: true, data: ordered };
 }
