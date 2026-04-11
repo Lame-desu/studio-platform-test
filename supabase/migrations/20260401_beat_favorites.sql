@@ -43,3 +43,33 @@ CREATE POLICY "Admins can manage all favorites"
   USING (
     EXISTS (SELECT 1 FROM profiles WHERE id = auth.uid() AND role = 'admin')
   );
+
+-- ============================================================================
+-- TRIGGER: Automatically maintain beats.like_count
+-- ============================================================================
+-- Uses SECURITY DEFINER so normal users can update like_count via the trigger
+-- even though they don't have direct UPDATE access on the beats table.
+-- This is atomic (no read-then-write race conditions).
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION update_beat_like_count()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    UPDATE beats SET like_count = like_count + 1 WHERE id = NEW.beat_id;
+    RETURN NEW;
+  ELSIF TG_OP = 'DELETE' THEN
+    UPDATE beats SET like_count = GREATEST(like_count - 1, 0) WHERE id = OLD.beat_id;
+    RETURN OLD;
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trg_beat_favorites_like_count
+AFTER INSERT OR DELETE ON beat_favorites
+FOR EACH ROW
+EXECUTE FUNCTION update_beat_like_count();

@@ -21,6 +21,10 @@ export default function BeatsPage() {
   const [loading, setLoading] = useState(true);
   const [showOnboarding, setShowOnboarding] = useState(false);
 
+  // Track whether the user has interacted with the page
+  // (browser blocks autoplay until first interaction)
+  const hasInteracted = useRef(false);
+
   const { play, stop } = useAudioStore();
 
   useEffect(() => {
@@ -39,8 +43,10 @@ export default function BeatsPage() {
     load();
   }, []);
 
-  // Auto-play when the active beat changes (and onboarding is dismissed)
+  // Auto-play when the active beat changes
+  // Only fires AFTER user has interacted (click/swipe), not on initial page load
   useEffect(() => {
+    if (!hasInteracted.current) return;
     if (showOnboarding || beats.length === 0 || currentIndex >= beats.length) return;
     const beat = beats[currentIndex];
     if (beat.audio_preview_url) {
@@ -51,6 +57,7 @@ export default function BeatsPage() {
   const handleOnboardingComplete = useCallback(() => {
     localStorage.setItem("studio_beats_onboarded", "true");
     setShowOnboarding(false);
+    hasInteracted.current = true;
 
     // Trigger first beat auto-play right after user interaction
     // (satisfies browser autoplay restrictions)
@@ -63,6 +70,9 @@ export default function BeatsPage() {
     (direction: "left" | "right") => {
       if (animatingRef.current) return;
       animatingRef.current = true;
+
+      // Mark that the user has interacted (enables auto-play for next beats)
+      hasInteracted.current = true;
 
       // Stop current audio before animating
       stop();
@@ -85,6 +95,12 @@ export default function BeatsPage() {
                 title: "❤️ Ajouté aux favoris",
                 description: swipedBeat.title,
                 variant: "success",
+              });
+            } else {
+              toast({
+                title: "Impossible d'ajouter aux favoris",
+                description: "Réessaie dans un instant.",
+                variant: "error",
               });
             }
           } else {

@@ -462,11 +462,11 @@ export async function createBeatWithFiles(
     // Cleanup on failure: delete beat record and any uploaded files
     try {
       await supabase.from("beats").delete().eq("id", beat.id);
-      await supabase.storage.from("beat-previews").remove([
+      await storageClient.storage.from("beat-previews").remove([
         `${basePath}/cover${coverExt}`,
         `${basePath}/preview${audioExt}`,
       ]);
-      await supabase.storage.from("beat-files").remove([`${basePath}/audio${audioExt}`]);
+      await storageClient.storage.from("beat-files").remove([`${basePath}/audio${audioExt}`]);
     } catch (cleanupErr) {
       console.error("[createBeatWithFiles] Cleanup failed for beat", beat.id, cleanupErr);
     }
@@ -662,18 +662,8 @@ export async function addToFavorites(
     return { success: false, error: error.message };
   }
 
-  // Increment like_count on the beat (best effort)
-  const { data: beat } = await supabase
-    .from("beats")
-    .select("like_count")
-    .eq("id", beatId)
-    .single();
-  if (beat) {
-    await supabase
-      .from("beats")
-      .update({ like_count: (beat.like_count ?? 0) + 1 })
-      .eq("id", beatId);
-  }
+  // like_count is maintained automatically by a database trigger
+  // on beat_favorites insert/delete (see migration 20260401_beat_favorites.sql)
 
   return { success: true, data };
 }

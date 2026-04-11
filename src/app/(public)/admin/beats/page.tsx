@@ -486,7 +486,7 @@ export default function AdminBeatsCatalogPage() {
                         </div>
                       </div>
                     </div>
-                    <p className={`mt-1 ml-13 text-xs font-medium ${status.color}`}>
+                    <p className={`mt-1 ml-[52px] text-xs font-medium ${status.color}`}>
                       {status.label}
                     </p>
                   </div>
